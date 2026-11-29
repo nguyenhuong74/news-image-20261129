@@ -49,7 +49,9 @@ def sha256_of(path):
 def main():
     root = Path(__file__).resolve().parent
     renderer = root / "tools" / "render.py"
-    output = root / "assets" / "entry.png"
+    output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    output = (Path(output_dir) / "entry.png" if output_dir
+              else root / "assets" / "entry.png")
 
     if not renderer.is_file():
         print(f"missing renderer: {renderer}", file=sys.stderr)

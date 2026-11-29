@@ -299,8 +299,12 @@ def main():
     if args.output:
         out_path = Path(args.output)
     else:
-        repo_root = Path(__file__).resolve().parent.parent
-        out_path = repo_root / "assets" / "entry.png"
+        output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
+        if output_dir:
+            out_path = Path(output_dir) / "entry.png"
+        else:
+            repo_root = Path(__file__).resolve().parent.parent
+            out_path = repo_root / "assets" / "entry.png"
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     image = build_page()

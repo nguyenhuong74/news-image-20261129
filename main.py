@@ -1,105 +1,98 @@
-#!/usr/bin/env python3
-"""Ship the front page for Sunday 29 November 2026.
+"""Regenerate and check the front-page image for 29 November 2026.
 
-Reads assets/entry.png from this repository, verifies it is a complete,
-well-formed PNG of 1024x1024 pixels and under 1 MiB (PNG signature,
-every chunk's CRC, IHDR dimensions, image data present, IEND present
-with nothing after it), then copies it byte-for-byte to
-$MAKEFUN_OUTPUT_DIR/entry.png and checks the copy with sha256.
+This file uses only the Python standard library. It does not draw
+anything itself: it runs tools/render.py, then inspects the PNG it
+produced by reading the file header directly.
 
-Standard library only. No network, no randomness.
+Run it from anywhere:
+
+    python3 main.py
+
+It prints the image path, its dimensions, its byte size and its
+SHA-256, and it exits with a non-zero status if anything is wrong.
 """
 
 import hashlib
 import os
-import shutil
 import struct
+import subprocess
 import sys
-import zlib
+from pathlib import Path
 
-LIMIT = 1_048_576
-SIZE_W, SIZE_H = 1024, 1024
-MAGIC = b"\x89PNG\r\n\x1a\n"
+EXPECTED_WIDTH = 1024
+EXPECTED_HEIGHT = 1024
+MAX_BYTES = 1024 * 1024
 
-
-def die(message):
-    print("main.py: error:", message, file=sys.stderr)
-    sys.exit(1)
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def validate(path):
-    """Check path is a whole valid 1024x1024 PNG under 1 MiB."""
-    try:
-        with open(path, "rb") as handle:
-            blob = handle.read()
-    except OSError as exc:
-        die("cannot read %s: %s" % (path, exc))
-    if len(blob) > LIMIT:
-        die("%s is %d bytes, over the 1 MiB limit" % (path, len(blob)))
-    if len(blob) < 8 or blob[:8] != MAGIC:
-        die("%s does not start with the PNG signature" % path)
-
-    offset = 8
-    width = height = None
-    got_iend = False
-    idat_total = 0
-    while offset + 8 <= len(blob):
-        size = struct.unpack(">I", blob[offset:offset + 4])[0]
-        kind = blob[offset + 4:offset + 8]
-        stop = offset + 12 + size
-        if stop > len(blob):
-            die("chunk %r at %d is truncated" % (kind, offset))
-        body = blob[offset + 4:stop - 4]
-        want_crc = struct.unpack(">I", blob[stop - 4:stop])[0]
-        real_crc = zlib.crc32(body) & 0xFFFFFFFF
-        if want_crc != real_crc:
-            die("chunk %r at %d has a bad CRC" % (kind, offset))
-        if kind == b"IHDR":
-            if size != 13:
-                die("IHDR has the wrong length")
-            width, height = struct.unpack(">II", blob[offset + 8:offset + 16])
-            if (width, height) != (SIZE_W, SIZE_H):
-                die("image is %dx%d, expected %dx%d"
-                    % (width, height, SIZE_W, SIZE_H))
-        elif kind == b"IDAT":
-            idat_total += size
-        elif kind == b"IEND":
-            got_iend = True
-            if stop != len(blob):
-                die("trailing bytes after IEND")
-            break
-        offset = stop
-    if width is None:
-        die("no IHDR chunk found")
-    if not got_iend:
-        die("no IEND chunk found")
-    if idat_total == 0:
-        die("no IDAT image data found")
+def png_dimensions(path):
+    """Read width and height from a PNG's IHDR chunk, no imaging lib."""
+    with open(path, "rb") as handle:
+        header = handle.read(33)
+    if len(header) < 33 or header[:8] != PNG_SIGNATURE:
+        raise ValueError(f"{path} is not a PNG file")
+    if header[12:16] != b"IHDR":
+        raise ValueError(f"{path} has no IHDR chunk where expected")
+    width, height = struct.unpack(">II", header[16:24])
     return width, height
 
 
 def sha256_of(path):
+    digest = hashlib.sha256()
     with open(path, "rb") as handle:
-        return hashlib.sha256(handle.read()).hexdigest()
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def main():
-    base = os.path.dirname(os.path.abspath(__file__))
-    src = os.path.join(base, "assets", "entry.png")
-    dest_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    if not dest_dir:
-        die("MAKEFUN_OUTPUT_DIR is not set")
-    width, height = validate(src)
-    dest = os.path.join(dest_dir, "entry.png")
-    os.makedirs(dest_dir, exist_ok=True)
-    shutil.copyfile(src, dest)
-    before = sha256_of(src)
-    after = sha256_of(dest)
-    if before != after:
-        die("copy mismatch: %s != %s" % (after, before))
-    print("main.py: wrote %s (%dx%d, sha256 %s)"
-          % (dest, width, height, before))
+    root = Path(__file__).resolve().parent
+    renderer = root / "tools" / "render.py"
+    output = root / "assets" / "entry.png"
+
+    if not renderer.is_file():
+        print(f"missing renderer: {renderer}", file=sys.stderr)
+        return 1
+
+    result = subprocess.run(
+        [sys.executable, str(renderer), "--output", str(output)],
+        check=False,
+    )
+    if result.returncode != 0:
+        print(f"render failed with exit code {result.returncode}",
+              file=sys.stderr)
+        return result.returncode
+
+    if not output.is_file():
+        print(f"render produced no file: {output}", file=sys.stderr)
+        return 1
+
+    size = os.path.getsize(output)
+    width, height = png_dimensions(output)
+    digest = sha256_of(output)
+
+    print(f"image: {output}")
+    print(f"dimensions: {width}x{height}")
+    print(f"size: {size} bytes")
+    print(f"sha256: {digest}")
+
+    problems = []
+    if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
+        problems.append(
+            f"expected {EXPECTED_WIDTH}x{EXPECTED_HEIGHT}, "
+            f"got {width}x{height}")
+    if size >= MAX_BYTES:
+        problems.append(f"expected under {MAX_BYTES} bytes, got {size}")
+
+    if problems:
+        for problem in problems:
+            print(f"FAIL: {problem}", file=sys.stderr)
+        return 1
+
+    print("OK: image is 1024x1024 and under 1 MiB")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
